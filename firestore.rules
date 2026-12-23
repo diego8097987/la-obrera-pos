@@ -1,0 +1,904 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // =========================================================================
+    // PILLAR 1 & GLOBAL SAFETY NET: DEFAULT DENY CATCH-ALL
+    // =========================================================================
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // =========================================================================
+    // GLOBAL PRIMITIVES & STRICT INDEPENDENT ROLE HELPERS (ZERO CUSTOM CLAIMS)
+    // =========================================================================
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidTableId(tableId) {
+      return tableId is string
+        && tableId.size() >= 6
+        && tableId.size() <= 32
+        && tableId.matches('^mesa-[a-z0-9][a-z0-9\\-]{0,26}$');
+    }
+
+    function isValidTableServiceName(val) {
+      return val is string
+        && val.size() >= 2
+        && val.size() <= 36
+        && val != 'Para Llevar'
+        && val != 'Servicio a Domicilio'
+        && val.matches('^[a-zA-Z0-9ÁÉÍÓÚÜÑáéíóúüñ .#\\-]+$');
+    }
+
+    function isValidOrderServiceType(val) {
+      return val == 'Para Llevar'
+        || val == 'Servicio a Domicilio'
+        || isValidTableServiceName(val);
+    }
+
+    function isValidDateKey(val) {
+      return val is string && val.size() == 10 && val.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$');
+    }
+
+    function isBootstrapAdmin() {
+      return isSignedIn()
+        && request.auth.token.email is string
+        && request.auth.token.email.lower() == 'd.olivares.imilenio@gmail.com';
+    }
+
+    function staffExists() {
+      return exists(/databases/$(database)/documents/staff/$(request.auth.uid));
+    }
+
+    function staffData() {
+      return get(/databases/$(database)/documents/staff/$(request.auth.uid)).data;
+    }
+
+    function hasActiveRole(roleName) {
+      return isSignedIn() && staffExists() && staffData().active == true && staffData().role == roleName;
+    }
+
+    // Strict independent roles — no cross-role bleed between operational stations
+    function isAdmin() {
+      return isBootstrapAdmin() || hasActiveRole('admin');
+    }
+
+    function isStrictWaiter() {
+      return hasActiveRole('mesero');
+    }
+
+    function isStrictKitchen() {
+      return hasActiveRole('cocina');
+    }
+
+    function isStrictCashier() {
+      return hasActiveRole('cajero');
+    }
+
+    function isActiveStaff() {
+      return isBootstrapAdmin() || (
+        isSignedIn() &&
+        staffExists() &&
+        staffData().active == true &&
+        staffData().role in ['mesero', 'cocina', 'cajero', 'admin']
+      );
+    }
+
+    function isCashRegisterOpen() {
+      return exists(/databases/$(database)/documents/cash_register/current)
+        && get(/databases/$(database)/documents/cash_register/current).data.isOpen == true;
+    }
+
+    // =========================================================================
+    // VALIDATION BLUEPRINTS (PILLAR 2: ANTI-UPDATE-GAP)
+    // =========================================================================
+    function isValidStaffProfile(data, uid) {
+      return data.keys().hasAll(['uid', 'displayName', 'role', 'active', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'role', 'active', 'createdAt', 'updatedAt'])
+        && data.uid is string && data.uid == uid && isValidId(data.uid)
+        && data.displayName is string && data.displayName.size() >= 2 && data.displayName.size() <= 80
+        && data.role is string && data.role in ['pending', 'mesero', 'cocina', 'cajero', 'admin']
+        && data.active is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidStaffPrivateContact(data, uid) {
+      return data.keys().hasAll(['uid', 'email', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'updatedAt'])
+        && data.uid is string && data.uid == uid && isValidId(data.uid)
+        && data.email is string && data.email.size() >= 5 && data.email.size() <= 160
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMenuItem(data, itemId) {
+      return data.keys().hasAll(['id', 'categoryId', 'name', 'price', 'available', 'station', 'updatedAt', 'updatedBy'])
+        && data.keys().hasOnly(['id', 'categoryId', 'name', 'desc', 'price', 'available', 'station', 'updatedAt', 'updatedBy'])
+        && data.id is string && data.id == itemId && isValidId(data.id)
+        && data.categoryId is string && data.categoryId in ['familiar', 'cortes', 'compartir', 'parrillada', 'individual', 'mixotes', 'extras', 'bebidas']
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 80
+        && (!('desc' in data) || (data.desc is string && data.desc.size() <= 180))
+        && data.price is number && data.price >= 1 && data.price <= 50000
+        && data.available is bool
+        && data.station is string && data.station in ['parrilla', 'cocina', 'barra']
+        && data.updatedAt is timestamp
+        && data.updatedBy is string && isValidId(data.updatedBy);
+    }
+
+    function isValidPublicMenuCatalog(data, catalogId) {
+      return data.keys().hasAll(['id', 'items', 'updatedBy', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'items', 'updatedBy', 'updatedAt'])
+        && data.id is string && data.id == 'catalog' && data.id == catalogId
+        && data.items is list && data.items.size() <= 150
+        && (data.items.size() == 0 || (
+          data.items[0] is map
+          && data.items[0].keys().hasAll(['id', 'categoryId', 'name', 'price', 'available', 'station'])
+          && data.items[0].id is string && data.items[0].id.size() >= 1 && data.items[0].id.size() <= 64
+          && data.items[0].name is string && data.items[0].name.size() >= 2 && data.items[0].name.size() <= 80
+          && data.items[0].price is number && data.items[0].price >= 1 && data.items[0].price <= 50000
+          && data.items[0].available is bool
+        ))
+        && data.updatedBy is string && isValidId(data.updatedBy)
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCashRegister(data, registerId) {
+      return data.keys().hasAll([
+          'id', 'isOpen', 'dateKey', 'openingCash', 'openedByUid', 'openedByName', 'openedAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'isOpen', 'dateKey', 'openingCash', 'openedByUid', 'openedByName', 'openedAt',
+          'closedByUid', 'closedByName', 'closedAt', 'lastCountedCash', 'lastCashDifference',
+          'ticketCycle', 'ticketResetAtMs', 'updatedAt'
+        ])
+        && data.id is string && data.id == 'current' && data.id == registerId
+        && data.isOpen is bool
+        && isValidDateKey(data.dateKey)
+        && data.openingCash is number && data.openingCash >= 0 && data.openingCash <= 1000000
+        && data.openedByUid is string && isValidId(data.openedByUid)
+        && data.openedByName is string && data.openedByName.size() >= 2 && data.openedByName.size() <= 80
+        && data.openedAt is timestamp
+        && (!('closedByUid' in data) || (data.closedByUid is string && data.closedByUid.size() <= 128))
+        && (!('closedByName' in data) || (data.closedByName is string && data.closedByName.size() <= 80))
+        && (!('closedAt' in data) || data.closedAt is timestamp)
+        && (!('lastCountedCash' in data) || (data.lastCountedCash is number && data.lastCountedCash >= 0 && data.lastCountedCash <= 10000000))
+        && (!('lastCashDifference' in data) || (data.lastCashDifference is number && data.lastCashDifference >= -10000000 && data.lastCashDifference <= 10000000))
+        && (!('ticketCycle' in data) || (data.ticketCycle is int && data.ticketCycle >= 1 && data.ticketCycle <= 100000))
+        && (!('ticketResetAtMs' in data) || (data.ticketResetAtMs is number && data.ticketResetAtMs >= 0))
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTableSession(data, tableId) {
+      return data.keys().hasAll([
+          'tableId', 'serviceType', 'active', 'sessionToken', 'pin',
+          'maxOrdersPerSession', 'ordersCount', 'maxItemsPerOrder',
+          'cooldownSeconds', 'lastOrderAtMs', 'expiresAtMs',
+          'openedByUid', 'openedByName', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'tableId', 'serviceType', 'active', 'sessionToken', 'pin',
+          'maxOrdersPerSession', 'ordersCount', 'maxItemsPerOrder',
+          'cooldownSeconds', 'lastOrderAtMs', 'expiresAtMs', 'activeOrderId',
+          'openedByUid', 'openedByName', 'updatedAt'
+        ])
+        && isValidTableId(tableId) && data.tableId == tableId
+        && isValidTableServiceName(data.serviceType)
+        && data.active is bool
+        && data.sessionToken is string && data.sessionToken.size() >= 16 && data.sessionToken.size() <= 64 && data.sessionToken.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.pin is string && data.pin.size() == 4 && data.pin.matches('^[0-9]{4}$')
+        && data.maxOrdersPerSession is int && data.maxOrdersPerSession >= 1 && data.maxOrdersPerSession <= 25
+        && data.ordersCount is int && data.ordersCount >= 0 && data.ordersCount <= 50
+        && data.maxItemsPerOrder is int && data.maxItemsPerOrder >= 1 && data.maxItemsPerOrder <= 30
+        && data.cooldownSeconds is int && data.cooldownSeconds >= 0 && data.cooldownSeconds <= 600
+        && data.lastOrderAtMs is number && data.lastOrderAtMs >= 0
+        && data.expiresAtMs is number && data.expiresAtMs >= 0
+        && (!('activeOrderId' in data) || (data.activeOrderId is string && data.activeOrderId.size() <= 128))
+        && data.openedByUid is string && isValidId(data.openedByUid)
+        && data.openedByName is string && data.openedByName.size() >= 2 && data.openedByName.size() <= 80
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTableQrStatus(data, tableId) {
+      return data.keys().hasAll(['tableId', 'serviceType', 'active', 'orderStatus', 'subtotal', 'expiresAtMs', 'updatedAt'])
+        && data.keys().hasOnly(['tableId', 'serviceType', 'active', 'activeOrderId', 'folio', 'ticketNumber', 'orderStatus', 'subtotal', 'expiresAtMs', 'updatedAt'])
+        && isValidTableId(tableId) && data.tableId == tableId
+        && isValidTableServiceName(data.serviceType)
+        && data.active is bool
+        && (!('activeOrderId' in data) || (data.activeOrderId is string && data.activeOrderId.size() <= 128))
+        && (!('folio' in data) || (data.folio is string && data.folio.size() <= 24))
+        && (!('ticketNumber' in data) || (data.ticketNumber is int && data.ticketNumber >= 1 && data.ticketNumber <= 9999))
+        && data.orderStatus is string && data.orderStatus in ['idle', 'pending', 'preparing', 'ready', 'served', 'paid', 'cancelled']
+        && data.subtotal is number && data.subtotal >= 0 && data.subtotal <= 250000
+        && data.expiresAtMs is number && data.expiresAtMs >= 0
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidQrRequestItems(items) {
+      return items is list
+        && items.size() >= 1
+        && items.size() <= 30
+        && items[0] is map
+        && items[0].keys().hasAll(['dishId', 'qty', 'notes', 'isShared'])
+        && items[0].keys().hasOnly(['dishId', 'qty', 'notes', 'isShared'])
+        && items[0].dishId is string && items[0].dishId.size() >= 1 && items[0].dishId.size() <= 64
+        && items[0].qty is int && items[0].qty >= 1 && items[0].qty <= 20
+        && items[0].notes is string && items[0].notes.size() <= 120
+        && items[0].isShared is bool;
+    }
+
+    function isValidQrOrderRequest(data) {
+      return data.keys().hasAll([
+          'tableId', 'sessionToken', 'pin', 'dinerLabel', 'items',
+          'splitSharedEqually', 'orderNotes', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'tableId', 'sessionToken', 'pin', 'dinerLabel', 'items',
+          'splitSharedEqually', 'orderNotes', 'status',
+          'processedOrderId', 'processedByUid', 'rejectReason', 'createdAt', 'updatedAt'
+        ])
+        && isValidTableId(data.tableId)
+        && data.sessionToken is string && data.sessionToken.size() >= 16 && data.sessionToken.size() <= 64 && data.sessionToken.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.pin is string && data.pin.size() == 4 && data.pin.matches('^[0-9]{4}$')
+        && data.dinerLabel is string && data.dinerLabel.size() >= 2 && data.dinerLabel.size() <= 60
+        && isValidQrRequestItems(data.items)
+        && data.splitSharedEqually is bool
+        && data.orderNotes is string && data.orderNotes.size() <= 240
+        && data.status is string && data.status in ['queued', 'accepted', 'rejected']
+        && (!('processedOrderId' in data) || (data.processedOrderId is string && data.processedOrderId.size() <= 128))
+        && (!('processedByUid' in data) || (data.processedByUid is string && data.processedByUid.size() <= 128))
+        && (!('rejectReason' in data) || (data.rejectReason is string && data.rejectReason.size() <= 160))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidDinersList(diners) {
+      return diners is list
+        && diners.size() >= 1
+        && diners.size() <= 12
+        && diners[0] is map
+        && diners[0].keys().hasAll(['id', 'label', 'isShared'])
+        && diners[0].keys().hasOnly(['id', 'label', 'isShared'])
+        && diners[0].id is string && diners[0].id.size() >= 1 && diners[0].id.size() <= 64
+        && diners[0].label is string && diners[0].label.size() >= 1 && diners[0].label.size() <= 80
+        && diners[0].isShared is bool;
+    }
+
+    function isValidItemsList(items) {
+      return items is list
+        && items.size() >= 1
+        && items.size() <= 50
+        && items[0] is map
+        && items[0].keys().hasAll(['lineId', 'dishId', 'name', 'categoryId', 'station', 'unitPrice', 'qty', 'dinerId', 'notes'])
+        && items[0].keys().hasOnly(['lineId', 'dishId', 'name', 'categoryId', 'station', 'unitPrice', 'qty', 'dinerId', 'notes', 'addedBatch'])
+        && items[0].lineId is string && items[0].lineId.size() >= 1 && items[0].lineId.size() <= 64
+        && items[0].dishId is string && items[0].dishId.size() >= 1 && items[0].dishId.size() <= 64
+        && items[0].name is string && items[0].name.size() >= 1 && items[0].name.size() <= 80
+        && items[0].categoryId is string && items[0].categoryId.size() >= 1 && items[0].categoryId.size() <= 32
+        && items[0].station is string && items[0].station in ['parrilla', 'cocina', 'barra']
+        && items[0].unitPrice is number && items[0].unitPrice >= 1 && items[0].unitPrice <= 50000
+        && items[0].qty is int && items[0].qty >= 1 && items[0].qty <= 99
+        && items[0].dinerId is string && items[0].dinerId.size() >= 1 && items[0].dinerId.size() <= 64
+        && items[0].notes is string && items[0].notes.size() <= 120
+        && (!('addedBatch' in items[0]) || (items[0].addedBatch is int && items[0].addedBatch >= 0 && items[0].addedBatch <= 99));
+    }
+
+    function isValidOrder(data) {
+      return data.keys().hasAll([
+          'folio', 'serviceType', 'status', 'dateKey', 'waiterUid', 'waiterName',
+          'diners', 'items', 'splitSharedEqually', 'subtotal', 'tip', 'total',
+          'paymentMethod', 'amountReceived', 'changeGiven', 'hasDeliveryInfo',
+          'orderNotes', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'folio', 'ticketNumber', 'ticketCycle', 'trackingToken', 'serviceType', 'status', 'dateKey',
+          'waiterUid', 'waiterName', 'kitchenUid', 'cashierUid', 'diners', 'items',
+          'splitSharedEqually', 'subtotal', 'tip', 'total', 'paymentMethod',
+          'amountReceived', 'changeGiven', 'hasDeliveryInfo', 'orderNotes', 'orderSource',
+          'additionCount', 'lastAddedAtMs', 'lastAddedLineIds', 'createdAt', 'updatedAt', 'paidAt'
+        ])
+        && data.folio is string && data.folio.size() >= 5 && data.folio.size() <= 24 && data.folio.matches('^OBR-[0-9]{4,8}$')
+        && (!('ticketNumber' in data) || (data.ticketNumber is int && data.ticketNumber >= 1 && data.ticketNumber <= 9999))
+        && (!('ticketCycle' in data) || (data.ticketCycle is int && data.ticketCycle >= 1 && data.ticketCycle <= 100000))
+        && (!('trackingToken' in data) || (data.trackingToken is string && data.trackingToken.size() >= 12 && data.trackingToken.size() <= 64 && data.trackingToken.matches('^[a-zA-Z0-9_\\-]+$')))
+        && isValidOrderServiceType(data.serviceType)
+        && data.status is string && data.status in ['pending', 'preparing', 'ready', 'served', 'paid', 'cancelled']
+        && isValidDateKey(data.dateKey)
+        && data.waiterUid is string && isValidId(data.waiterUid)
+        && data.waiterName is string && data.waiterName.size() >= 2 && data.waiterName.size() <= 80
+        && (!('kitchenUid' in data) || (data.kitchenUid is string && data.kitchenUid.size() <= 128))
+        && (!('cashierUid' in data) || (data.cashierUid is string && data.cashierUid.size() <= 128))
+        && isValidDinersList(data.diners)
+        && isValidItemsList(data.items)
+        && data.splitSharedEqually is bool
+        && data.subtotal is number && data.subtotal >= 1 && data.subtotal <= 250000
+        && data.tip is number && data.tip >= 0 && data.tip <= 50000
+        && data.total is number && data.total >= 1 && data.total <= 300000
+        && math.abs(data.total - (data.subtotal + data.tip)) <= 0.01
+        && data.paymentMethod is string && data.paymentMethod in ['none', 'efectivo', 'tarjeta', 'transferencia']
+        && data.amountReceived is number && data.amountReceived >= 0 && data.amountReceived <= 500000
+        && data.changeGiven is number && data.changeGiven >= 0 && data.changeGiven <= 500000
+        && data.hasDeliveryInfo is bool
+        && data.orderNotes is string && data.orderNotes.size() <= 240
+        && (!('orderSource' in data) || (data.orderSource is string && data.orderSource in ['pos', 'qr']))
+        && (!('additionCount' in data) || (data.additionCount is int && data.additionCount >= 0 && data.additionCount <= 99))
+        && (!('lastAddedAtMs' in data) || (data.lastAddedAtMs is number && data.lastAddedAtMs >= 0))
+        && (!('lastAddedLineIds' in data) || (data.lastAddedLineIds is list && data.lastAddedLineIds.size() <= 50))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp
+        && (!('paidAt' in data) || data.paidAt is timestamp);
+    }
+
+    function isValidOrderTracking(data, orderId) {
+      return data.keys().hasAll([
+          'orderId', 'trackingToken', 'folio', 'serviceType', 'orderStatus', 'itemsCount', 'subtotal', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'orderId', 'trackingToken', 'folio', 'ticketNumber', 'serviceType', 'orderStatus', 'itemsCount', 'subtotal', 'updatedAt'
+        ])
+        && isValidId(orderId) && data.orderId == orderId
+        && data.trackingToken is string && data.trackingToken.size() >= 12 && data.trackingToken.size() <= 64 && data.trackingToken.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.folio is string && data.folio.size() >= 5 && data.folio.size() <= 24
+        && (!('ticketNumber' in data) || (data.ticketNumber is int && data.ticketNumber >= 1 && data.ticketNumber <= 9999))
+        && isValidOrderServiceType(data.serviceType)
+        && data.orderStatus is string && data.orderStatus in ['pending', 'preparing', 'ready', 'served', 'paid', 'cancelled']
+        && data.itemsCount is int && data.itemsCount >= 1 && data.itemsCount <= 500
+        && data.subtotal is number && data.subtotal >= 0 && data.subtotal <= 250000
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidOrderNotificationSub(data, subId) {
+      return data.keys().hasAll([
+          'subId', 'targetType', 'fcmToken', 'active', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'subId', 'targetType', 'tableId', 'sessionToken', 'orderId', 'trackingToken',
+          'serviceType', 'ticketNumber', 'fcmToken', 'active', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(subId) && data.subId == subId
+        && data.targetType is string && data.targetType in ['table', 'order']
+        && (!('tableId' in data) || isValidTableId(data.tableId))
+        && (!('sessionToken' in data) || (data.sessionToken is string && data.sessionToken.size() >= 16 && data.sessionToken.size() <= 64))
+        && (!('orderId' in data) || isValidId(data.orderId))
+        && (!('trackingToken' in data) || (data.trackingToken is string && data.trackingToken.size() >= 12 && data.trackingToken.size() <= 64))
+        && (!('serviceType' in data) || isValidOrderServiceType(data.serviceType))
+        && (!('ticketNumber' in data) || (data.ticketNumber is int && data.ticketNumber >= 1 && data.ticketNumber <= 9999))
+        && data.fcmToken is string && data.fcmToken.size() >= 20 && data.fcmToken.size() <= 512
+        && data.active is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function hasValidNotificationProof(data) {
+      return (
+        data.targetType == 'table'
+        && 'tableId' in data && isValidTableId(data.tableId)
+        && 'sessionToken' in data && data.sessionToken is string
+        && exists(/databases/$(database)/documents/table_sessions/$(data.tableId))
+        && get(/databases/$(database)/documents/table_sessions/$(data.tableId)).data.active == true
+        && get(/databases/$(database)/documents/table_sessions/$(data.tableId)).data.expiresAtMs > request.time.toMillis()
+        && get(/databases/$(database)/documents/table_sessions/$(data.tableId)).data.sessionToken == data.sessionToken
+      ) || (
+        data.targetType == 'order'
+        && 'orderId' in data && isValidId(data.orderId)
+        && 'trackingToken' in data && data.trackingToken is string
+        && exists(/databases/$(database)/documents/order_tracking/$(data.orderId))
+        && get(/databases/$(database)/documents/order_tracking/$(data.orderId)).data.trackingToken == data.trackingToken
+      );
+    }
+
+    function isValidOrderPrivateCustomer(data, orderId) {
+      return data.keys().hasAll(['orderId', 'customerName', 'phone', 'street', 'colony', 'reference', 'waiterUid', 'createdAt'])
+        && data.keys().hasOnly(['orderId', 'customerName', 'phone', 'street', 'colony', 'reference', 'waiterUid', 'createdAt'])
+        && data.orderId is string && data.orderId == orderId && isValidId(data.orderId)
+        && data.customerName is string && data.customerName.size() >= 2 && data.customerName.size() <= 100
+        && data.phone is string && data.phone.size() <= 30
+        && data.street is string && data.street.size() <= 140
+        && data.colony is string && data.colony.size() <= 100
+        && data.reference is string && data.reference.size() <= 200
+        && data.waiterUid is string && isValidId(data.waiterUid)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidDailyReport(data, reportId) {
+      return data.keys().hasAll([
+          'dateKey', 'totalSales', 'totalTips', 'orderCount', 'cancelledCount',
+          'cashTotal', 'cardTotal', 'transferTotal', 'openingCash',
+          'countedCash', 'cashDifference', 'generatedByUid',
+          'generatedByName', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'dateKey', 'totalSales', 'totalTips', 'orderCount', 'cancelledCount',
+          'cashTotal', 'cardTotal', 'transferTotal', 'openingCash',
+          'countedCash', 'cashDifference', 'generatedByUid',
+          'generatedByName', 'createdAt', 'updatedAt'
+        ])
+        && isValidDateKey(data.dateKey) && data.dateKey == reportId
+        && data.totalSales is number && data.totalSales >= 0 && data.totalSales <= 10000000
+        && data.totalTips is number && data.totalTips >= 0 && data.totalTips <= 2000000
+        && data.orderCount is int && data.orderCount >= 0 && data.orderCount <= 100000
+        && data.cancelledCount is int && data.cancelledCount >= 0 && data.cancelledCount <= 100000
+        && data.cashTotal is number && data.cashTotal >= 0 && data.cashTotal <= 10000000
+        && data.cardTotal is number && data.cardTotal >= 0 && data.cardTotal <= 10000000
+        && data.transferTotal is number && data.transferTotal >= 0 && data.transferTotal <= 10000000
+        && data.openingCash is number && data.openingCash >= 0 && data.openingCash <= 1000000
+        && data.countedCash is number && data.countedCash >= 0 && data.countedCash <= 10000000
+        && data.cashDifference is number && data.cashDifference >= -10000000 && data.cashDifference <= 10000000
+        && math.abs(data.cashDifference - (data.countedCash - (data.openingCash + data.cashTotal))) <= 0.01
+        && data.generatedByUid is string && isValidId(data.generatedByUid)
+        && data.generatedByName is string && data.generatedByName.size() >= 2 && data.generatedByName.size() <= 80
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAuditLog(data) {
+      return data.keys().hasAll(['action', 'actorUid', 'actorRole', 'targetId', 'summary', 'createdAt'])
+        && data.keys().hasOnly(['action', 'actorUid', 'actorRole', 'targetId', 'summary', 'createdAt'])
+        && data.action is string && data.action in [
+          'ORDER_CREATED', 'ORDER_UPDATED', 'ORDER_STATUS_CHANGED',
+          'ORDER_PAID', 'ORDER_CANCELLED', 'ROLE_UPDATED',
+          'MENU_UPDATED', 'CASH_REGISTER_OPENED', 'CASH_REGISTER_CLOSED',
+          'REPORT_SAVED', 'QR_SESSION_UPDATED', 'QR_ORDER_ACCEPTED'
+        ]
+        && data.actorUid is string && isValidId(data.actorUid)
+        && data.actorRole is string && data.actorRole in ['mesero', 'cocina', 'cajero', 'admin']
+        && data.targetId is string && isValidId(data.targetId)
+        && data.summary is string && data.summary.size() >= 3 && data.summary.size() <= 200
+        && data.createdAt is timestamp;
+    }
+
+    // =========================================================================
+    // COLLECTION 1: /staff/{uid} + SPLIT PII /staff/{uid}/private/contact
+    // =========================================================================
+    match /staff/{uid} {
+      allow get: if isValidId(uid) && isSignedIn() && (request.auth.uid == uid || isAdmin());
+      allow list: if isAdmin() && request.query.limit <= 100;
+
+      allow create: if isValidId(uid)
+        && isSignedIn()
+        && isValidStaffProfile(incoming(), uid)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          (isBootstrapAdmin() && request.auth.uid == uid && incoming().role == 'admin' && incoming().active == true) ||
+          (request.auth.uid == uid && incoming().role == 'pending' && incoming().active == false) ||
+          isAdmin()
+        );
+
+      allow update: if isValidId(uid)
+        && isSignedIn()
+        && isValidStaffProfile(incoming(), uid)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['role', 'active', 'displayName', 'updatedAt'])) ||
+          (request.auth.uid == uid && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt']))
+        );
+
+      allow delete: if isValidId(uid) && isAdmin() && uid != request.auth.uid;
+
+      match /private/contact {
+        allow get: if isValidId(uid) && isSignedIn() && (request.auth.uid == uid || isAdmin());
+        allow list: if false;
+
+        allow create: if isValidId(uid)
+          && isSignedIn()
+          && isValidStaffPrivateContact(incoming(), uid)
+          && (request.auth.uid == uid || isAdmin())
+          && incoming().updatedAt == request.time
+          && existsAfter(/databases/$(database)/documents/staff/$(uid));
+
+        allow update: if isValidId(uid)
+          && isSignedIn()
+          && isValidStaffPrivateContact(incoming(), uid)
+          && (request.auth.uid == uid || isAdmin())
+          && incoming().uid == existing().uid
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'updatedAt']);
+
+        allow delete: if isValidId(uid) && isAdmin();
+      }
+    }
+
+    // =========================================================================
+    // COLLECTION 2: /menu_items/{itemId} + 1-DOC PUBLIC CATALOG /public_menu/catalog
+    // =========================================================================
+    match /menu_items/{itemId} {
+      allow get: if isValidId(itemId) && isActiveStaff();
+      allow list: if isActiveStaff() && request.query.limit <= 200;
+
+      allow create: if isValidId(itemId)
+        && isSignedIn()
+        && isValidMenuItem(incoming(), itemId)
+        && isAdmin()
+        && incoming().updatedBy == request.auth.uid
+        && incoming().updatedAt == request.time;
+
+      allow update: if isValidId(itemId)
+        && isSignedIn()
+        && isValidMenuItem(incoming(), itemId)
+        && isAdmin()
+        && incoming().id == existing().id
+        && incoming().updatedBy == request.auth.uid
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'desc', 'categoryId', 'price', 'available', 'station', 'updatedAt', 'updatedBy']);
+
+      allow delete: if isValidId(itemId) && isAdmin();
+    }
+
+    match /public_menu/{catalogId} {
+      // Single-document public menu cache for lightweight mobile QR scans (zero PII)
+      allow get: if isValidId(catalogId) && catalogId == 'catalog';
+      allow list: if false;
+
+      allow create, update: if isValidId(catalogId)
+        && catalogId == 'catalog'
+        && isSignedIn()
+        && isAdmin()
+        && isValidPublicMenuCatalog(incoming(), catalogId)
+        && incoming().updatedBy == request.auth.uid
+        && incoming().updatedAt == request.time;
+
+      allow delete: if false;
+    }
+
+    // =========================================================================
+    // COLLECTION 3: /cash_register/{registerId} (SOLO ADMINISTRADOR ABRE/CIERRA)
+    // =========================================================================
+    match /cash_register/{registerId} {
+      allow get: if isValidId(registerId) && registerId == 'current' && isActiveStaff();
+      allow list: if false;
+
+      allow create: if isValidId(registerId)
+        && registerId == 'current'
+        && isSignedIn()
+        && isAdmin()
+        && isValidCashRegister(incoming(), registerId)
+        && incoming().openedByUid == request.auth.uid
+        && incoming().openedAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isValidId(registerId)
+        && registerId == 'current'
+        && isSignedIn()
+        && isAdmin()
+        && isValidCashRegister(incoming(), registerId)
+        && incoming().id == existing().id
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'isOpen', 'dateKey', 'openingCash', 'openedByUid', 'openedByName', 'openedAt',
+          'closedByUid', 'closedByName', 'closedAt', 'lastCountedCash', 'lastCashDifference',
+          'ticketCycle', 'ticketResetAtMs', 'updatedAt'
+        ]);
+
+      allow delete: if false;
+    }
+
+    // =========================================================================
+    // COLLECTION 4: /table_sessions/{tableId} (PRIVATE PIN/TOKEN — STAFF ONLY)
+    // & /table_qr_status/{tableId} (PUBLIC NON-SENSITIVE LIVE STATUS)
+    // =========================================================================
+    match /table_sessions/{tableId} {
+      // Strictly staff-only: unauthenticated diners NEVER read sessionToken or PIN
+      allow get: if isValidTableId(tableId) && isActiveStaff();
+      allow list: if isActiveStaff() && request.query.limit <= 100;
+
+      allow create: if isValidTableId(tableId)
+        && isSignedIn()
+        && (isAdmin() || isStrictWaiter())
+        && isValidTableSession(incoming(), tableId)
+        && incoming().openedByUid == request.auth.uid
+        && incoming().updatedAt == request.time;
+
+      allow update: if isValidTableId(tableId)
+        && isSignedIn()
+        && (isAdmin() || isStrictWaiter())
+        && (incoming().active == true || isAdmin())
+        && isValidTableSession(incoming(), tableId)
+        && incoming().tableId == existing().tableId
+        && incoming().serviceType == existing().serviceType
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'active', 'sessionToken', 'pin', 'maxOrdersPerSession', 'ordersCount',
+          'maxItemsPerOrder', 'cooldownSeconds', 'lastOrderAtMs', 'expiresAtMs',
+          'activeOrderId', 'openedByUid', 'openedByName', 'updatedAt'
+        ]);
+
+      allow delete: if isValidTableId(tableId) && isAdmin();
+    }
+
+    match /table_qr_status/{tableId} {
+      // Public read-only status for a specific table (no list, zero PIN/token/PII)
+      allow get: if isValidTableId(tableId);
+      allow list: if false;
+
+      allow create, update: if isValidTableId(tableId)
+        && isSignedIn()
+        && isActiveStaff()
+        && (incoming().active == true || isAdmin())
+        && isValidTableQrStatus(incoming(), tableId)
+        && incoming().updatedAt == request.time;
+
+      allow delete: if isValidTableId(tableId) && isAdmin();
+    }
+
+    // =========================================================================
+    // COLLECTION 5: /qr_order_requests/{requestId} (ZERO-TRUST QR QUEUE)
+    // =========================================================================
+    match /qr_order_requests/{requestId} {
+      allow get: if isValidId(requestId) && isActiveStaff();
+      allow list: if isActiveStaff() && request.query.limit <= 50;
+
+      // Server-side zero-trust validation against private /table_sessions/{tableId}:
+      // Verifies active session, dynamic token, 4-digit PIN, TTL, max orders, max items & anti-spam cooldown.
+      allow create: if isValidId(requestId)
+        && isValidQrOrderRequest(incoming())
+        && incoming().status == 'queued'
+        && !('processedOrderId' in incoming())
+        && !('processedByUid' in incoming())
+        && !('rejectReason' in incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/table_sessions/$(incoming().tableId))
+        && get(/databases/$(database)/documents/table_sessions/$(incoming().tableId)).data.active == true
+        && get(/databases/$(database)/documents/table_sessions/$(incoming().tableId)).data.expiresAtMs > request.time.toMillis()
+        && get(/databases/$(database)/documents/table_sessions/$(incoming().tableId)).data.sessionToken == incoming().sessionToken
+        && get(/databases/$(database)/documents/table_sessions/$(incoming().tableId)).data.pin == incoming().pin
+        && get(/databases/$(database)/documents/table_sessions/$(incoming().tableId)).data.ordersCount < get(/databases/$(database)/documents/table_sessions/$(incoming().tableId)).data.maxOrdersPerSession
+        && incoming().items.size() <= get(/databases/$(database)/documents/table_sessions/$(incoming().tableId)).data.maxItemsPerOrder
+        && request.time.toMillis() >= (get(/databases/$(database)/documents/table_sessions/$(incoming().tableId)).data.lastOrderAtMs + (get(/databases/$(database)/documents/table_sessions/$(incoming().tableId)).data.cooldownSeconds * 1000));
+
+      allow update: if isValidId(requestId)
+        && isSignedIn()
+        && (isAdmin() || isStrictWaiter())
+        && isValidQrOrderRequest(incoming())
+        && existing().status == 'queued'
+        && incoming().status in ['accepted', 'rejected']
+        && incoming().tableId == existing().tableId
+        && incoming().sessionToken == existing().sessionToken
+        && incoming().pin == existing().pin
+        && incoming().createdAt == existing().createdAt
+        && incoming().processedByUid == request.auth.uid
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'processedOrderId', 'processedByUid', 'rejectReason', 'updatedAt']);
+
+      allow delete: if isValidId(requestId) && isAdmin();
+    }
+
+    // =========================================================================
+    // COLLECTION 6: /orders/{orderId} + SPLIT PII /orders/{orderId}/private/customer
+    // =========================================================================
+    match /orders/{orderId} {
+      allow get: if isValidId(orderId) && isActiveStaff();
+      allow list: if isActiveStaff() && request.query.limit <= 200;
+
+      // Mesero creates POS orders; Waiter or Admin can create POS & verified QR orders
+      allow create: if isValidId(orderId)
+        && isSignedIn()
+        && isValidOrder(incoming())
+        && (isStrictWaiter() || isAdmin())
+        && incoming().waiterUid == request.auth.uid
+        && incoming().status == 'pending'
+        && incoming().paymentMethod == 'none'
+        && incoming().tip == 0
+        && incoming().amountReceived == 0
+        && incoming().changeGiven == 0
+        && !('paidAt' in incoming())
+        && !('cashierUid' in incoming())
+        && !('kitchenUid' in incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isValidId(orderId)
+        && isSignedIn()
+        && isValidOrder(incoming())
+        && incoming().folio == existing().folio
+        && incoming().dateKey == existing().dateKey
+        && incoming().waiterUid == existing().waiterUid
+        && incoming().createdAt == existing().createdAt
+        && (!('ticketNumber' in existing()) || incoming().ticketNumber == existing().ticketNumber)
+        && (!('trackingToken' in existing()) || incoming().trackingToken == existing().trackingToken)
+        && incoming().updatedAt == request.time
+        && (
+          // Tier 1 (Admin): Cancel unpaid active orders
+          (isAdmin()
+            && !(existing().status in ['paid', 'cancelled'])
+            && incoming().status == 'cancelled'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
+
+          // Terminal state lock for all operational roles
+          (!(existing().status in ['paid', 'cancelled']) && (
+            // Action A (Cocina ONLY): Start preparing (pending -> preparing)
+            (isStrictKitchen()
+              && existing().status == 'pending'
+              && incoming().status == 'preparing'
+              && incoming().kitchenUid == request.auth.uid
+              && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'kitchenUid', 'updatedAt'])) ||
+
+            // Action B (Cocina ONLY): Mark ready (preparing -> ready)
+            (isStrictKitchen()
+              && existing().status == 'preparing'
+              && incoming().status == 'ready'
+              && incoming().kitchenUid == request.auth.uid
+              && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'kitchenUid', 'updatedAt'])) ||
+
+            // Action C (Mesero ONLY): Mark served (ready -> served)
+            (isStrictWaiter()
+              && existing().status == 'ready'
+              && incoming().status == 'served'
+              && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
+
+            // Action D (Mesero or Admin syncing QR): Add-only append of new dishes (auto-notifies Kitchen)
+            ((isStrictWaiter() || isAdmin())
+              && existing().status in ['pending', 'preparing', 'ready', 'served']
+              && (
+                (existing().status in ['pending', 'preparing'] && incoming().status == existing().status) ||
+                (existing().status in ['ready', 'served'] && incoming().status == 'pending')
+              )
+              && incoming().subtotal > existing().subtotal
+              && incoming().items.size() >= existing().items.size()
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'status', 'diners', 'items', 'splitSharedEqually', 'subtotal', 'total',
+                'orderNotes', 'additionCount', 'lastAddedAtMs', 'lastAddedLineIds', 'updatedAt'
+              ])) ||
+
+            // Action E (Cajero ONLY): Collect payment ONLY while Cash Register is OPEN by Admin
+            (isStrictCashier()
+              && isCashRegisterOpen()
+              && existing().status in ['ready', 'served']
+              && incoming().status == 'paid'
+              && incoming().paymentMethod in ['efectivo', 'tarjeta', 'transferencia']
+              && incoming().cashierUid == request.auth.uid
+              && incoming().paidAt == request.time
+              && incoming().amountReceived >= incoming().total
+              && math.abs(incoming().changeGiven - (incoming().amountReceived - incoming().total)) <= 0.01
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'status', 'paymentMethod', 'tip', 'total', 'amountReceived',
+                'changeGiven', 'cashierUid', 'paidAt', 'updatedAt'
+              ]))
+          ))
+        );
+
+      allow delete: if isValidId(orderId) && isAdmin();
+
+      // Split Collection PII Isolation: Customer phone & delivery address
+      match /private/customer {
+        allow get: if isValidId(orderId)
+          && isSignedIn()
+          && exists(/databases/$(database)/documents/orders/$(orderId))
+          && (
+            isAdmin() ||
+            isStrictCashier() ||
+            (isStrictWaiter() && get(/databases/$(database)/documents/orders/$(orderId)).data.waiterUid == request.auth.uid)
+          );
+
+        allow list: if false;
+
+        allow create: if isValidId(orderId)
+          && isSignedIn()
+          && isValidOrderPrivateCustomer(incoming(), orderId)
+          && (isStrictWaiter() || isAdmin())
+          && incoming().waiterUid == request.auth.uid
+          && incoming().createdAt == request.time
+          && existsAfter(/databases/$(database)/documents/orders/$(orderId));
+
+        allow update: if isValidId(orderId)
+          && isSignedIn()
+          && isValidOrderPrivateCustomer(incoming(), orderId)
+          && exists(/databases/$(database)/documents/orders/$(orderId))
+          && incoming().orderId == existing().orderId
+          && incoming().waiterUid == existing().waiterUid
+          && incoming().createdAt == existing().createdAt
+          && (isAdmin() || (isStrictWaiter() && existing().waiterUid == request.auth.uid))
+          && incoming().diff(existing()).affectedKeys().hasOnly(['customerName', 'phone', 'street', 'colony', 'reference']);
+
+        allow delete: if isValidId(orderId) && isAdmin();
+      }
+    }
+
+    // =========================================================================
+    // COLLECTION 7: /daily_reports/{reportId} (CIERRE DE CAJA Y VENTAS: SOLO ADMIN)
+    // =========================================================================
+    match /daily_reports/{reportId} {
+      allow get: if isValidId(reportId) && isAdmin();
+      allow list: if isAdmin() && request.query.limit <= 60;
+
+      allow create: if isValidId(reportId)
+        && isSignedIn()
+        && isValidDailyReport(incoming(), reportId)
+        && isAdmin()
+        && incoming().generatedByUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isValidId(reportId)
+        && isSignedIn()
+        && isValidDailyReport(incoming(), reportId)
+        && isAdmin()
+        && incoming().dateKey == existing().dateKey
+        && incoming().createdAt == existing().createdAt
+        && incoming().generatedByUid == request.auth.uid
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'totalSales', 'totalTips', 'orderCount', 'cancelledCount',
+          'cashTotal', 'cardTotal', 'transferTotal', 'openingCash',
+          'countedCash', 'cashDifference', 'generatedByUid',
+          'generatedByName', 'updatedAt'
+        ]);
+
+      allow delete: if isValidId(reportId) && isAdmin();
+    }
+
+    // =========================================================================
+    // COLLECTION 8: /audit_logs/{logId} (IMMUTABLE APPEND-ONLY)
+    // =========================================================================
+    match /audit_logs/{logId} {
+      allow get: if isValidId(logId) && isAdmin();
+      allow list: if isAdmin() && request.query.limit <= 100;
+
+      allow create: if isValidId(logId)
+        && isSignedIn()
+        && isValidAuditLog(incoming())
+        && incoming().actorUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && (
+          (isBootstrapAdmin() && incoming().actorRole == 'admin') ||
+          (staffExists() && staffData().active == true && incoming().actorRole == staffData().role)
+        );
+
+      allow update: if false;
+      allow delete: if isValidId(logId) && isAdmin();
+    }
+
+    // =========================================================================
+    // COLLECTION 9: /order_tracking/{orderId} (PUBLIC NON-SENSITIVE TRACKING)
+    // =========================================================================
+    match /order_tracking/{orderId} {
+      // Zero PII: unguessable orderId only, never enumerable
+      allow get: if isValidId(orderId);
+      allow list: if false;
+
+      allow create, update: if isValidId(orderId)
+        && isSignedIn()
+        && isActiveStaff()
+        && isValidOrderTracking(incoming(), orderId)
+        && incoming().updatedAt == request.time;
+
+      allow delete: if isValidId(orderId) && isAdmin();
+    }
+
+    // =========================================================================
+    // COLLECTION 10: /order_notifications/{subId} (WEB PUSH SUBSCRIPTIONS)
+    // =========================================================================
+    match /order_notifications/{subId} {
+      // Push tokens are NEVER readable by public clients (Cloud Functions uses Admin SDK)
+      allow get: if isValidId(subId) && isAdmin();
+      allow list: if isAdmin() && request.query.limit <= 100;
+
+      allow create: if isValidId(subId)
+        && isValidOrderNotificationSub(incoming(), subId)
+        && incoming().active == true
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && hasValidNotificationProof(incoming());
+
+      allow update: if isValidId(subId) && isAdmin();
+      allow delete: if isValidId(subId) && isAdmin();
+    }
+  }
+}

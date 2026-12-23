@@ -1,0 +1,13 @@
+{
+  "projectId": "poslaobrera",
+  "appId": "1:120490870240:web:0753eb960fa2f221bd5785",
+  "apiKey": "AIzaSyACxiCQilcMHabn4N-FKvMGQQ7BhghwLyY",
+  "authDomain": "poslaobrera.firebaseapp.com",
+  "firestoreDatabaseId": "ai-studio-82795e6f-57ac-476c-9b69-aea045949825",
+  "storageBucket": "poslaobrera.firebasestorage.app",
+  "messagingSenderId": "120490870240",
+  "measurementId": "",
+  "oAuthClientId": "120490870240-12abofb5572hcirqf60cmf6bei382f58.apps.googleusercontent.com",
+  "recaptchaSiteKey": "",
+  "vapidKey": "BHzm4R_EN8B1KzQeMuXe5GcRCrMvWYNXmRAcddJJpZTrcxYdFBL2kl1BcD_wQvBm-yelXT-47qzsJcPcPTfkFDE"
+}

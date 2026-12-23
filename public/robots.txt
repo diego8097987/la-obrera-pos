@@ -1,0 +1,6 @@
+User-agent: *
+Allow: /
+Disallow: /*?token=
+Disallow: /*&token=
+Disallow: /*?k=
+Disallow: /*&k=

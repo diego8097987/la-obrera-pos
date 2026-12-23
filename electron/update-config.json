@@ -1,0 +1,6 @@
+{
+  "updateUrl": "https://github.com/diego8097987/LA-OBRERA/releases/latest/download",
+  "autoCheckOnStartup": true,
+  "autoDownload": true,
+  "checkIntervalMinutes": 5
+}
