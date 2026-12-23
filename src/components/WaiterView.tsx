@@ -208,74 +208,29 @@ export const WaiterView: React.FC = () => {
     phone: string;
   } | null>(null);
   const [copiedTrackingOrderId, setCopiedTrackingOrderId] = useState<string | null>(null);
-  const [lanOrigins, setLanOrigins] = useState<string[]>([]);
-  const [officialHostingLive, setOfficialHostingLive] = useState<boolean>(false);
-
-  useEffect(() => {
-    let active = true;
-    const bridge = typeof window !== 'undefined' ? window.obreraDesktop : undefined;
-    if (!bridge?.getNetworkInfo) return;
-    void bridge
-      .getNetworkInfo()
-      .then((info) => {
-        if (active && info && Array.isArray(info.lanOrigins)) {
-          setLanOrigins(info.lanOrigins);
-        }
-      })
-      .catch(() => undefined);
-    return () => {
-      active = false;
-    };
-  }, []);
-
-  useEffect(() => {
-    if (!OFFICIAL_HOSTING_ORIGIN) return;
-    let active = true;
-    void fetch(OFFICIAL_HOSTING_ORIGIN, { method: 'GET', cache: 'no-store' })
-      .then((res) => {
-        if (active) setOfficialHostingLive(res.ok);
-      })
-      .catch(() => {
-        if (active) setOfficialHostingLive(false);
-      });
-    return () => {
-      active = false;
-    };
-  }, []);
 
   const effectivePublicOrigin = useMemo(() => {
-    const browserOrigin =
-      typeof window !== 'undefined' ? window.location.origin : 'https://laobrera.pos';
-    const fallback =
-      OFFICIAL_HOSTING_ORIGIN && officialHostingLive
-        ? OFFICIAL_HOSTING_ORIGIN
-        : lanOrigins.length > 0 && /^https?:\/\/(localhost|127\.|169\.254\.)/i.test(browserOrigin)
-          ? lanOrigins[0]
-          : browserOrigin;
+    const publicFallback =
+      OFFICIAL_HOSTING_ORIGIN ||
+      (typeof window !== 'undefined' ? window.location.origin : 'https://poslaobrera.web.app');
     const stored = readStoredQrOrigin().trim();
     const isPrivateOrLocal =
-      /^https?:\/\/(localhost|127\.|169\.254\.|192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.)/i.test(
+      /^https?:\/\/(localhost|127\.|0\.0\.0\.0|169\.254\.|192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.)/i.test(
         stored
       );
-    if (OFFICIAL_HOSTING_ORIGIN && officialHostingLive && (!stored || isPrivateOrLocal)) {
-      return OFFICIAL_HOSTING_ORIGIN;
+    if (!stored || isPrivateOrLocal) {
+      return publicFallback;
     }
+    const normalized = normalizeQrOrigin(stored, publicFallback);
     if (
-      lanOrigins.length > 0 &&
-      stored &&
-      /^https?:\/\/(localhost|127\.|169\.254\.)/i.test(stored)
+      /^https?:\/\/(localhost|127\.|0\.0\.0\.0|169\.254\.|192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.)/i.test(
+        normalized
+      )
     ) {
-      return lanOrigins[0];
+      return publicFallback;
     }
-    if (
-      OFFICIAL_HOSTING_ORIGIN &&
-      stored.replace(/\/+$/, '') === OFFICIAL_HOSTING_ORIGIN &&
-      !officialHostingLive
-    ) {
-      return fallback;
-    }
-    return normalizeQrOrigin(stored, fallback);
-  }, [showQrPanel, lanOrigins, officialHostingLive]);
+    return normalized;
+  }, [showQrPanel]);
 
   // Persist unsent NEW order draft automatically so update restarts never lose in-progress orders
   useEffect(() => {

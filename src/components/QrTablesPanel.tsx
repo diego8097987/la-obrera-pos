@@ -51,8 +51,18 @@ import {
 
 export const QR_ORIGIN_STORAGE_KEY = 'la-obrera:qr-base-origin:v1';
 
+const PRIVATE_OR_LOCAL_ORIGIN_RE =
+  /^https?:\/\/(localhost|127\.|0\.0\.0\.0|169\.254\.|192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.)/i;
+
 export function readStoredQrOrigin(): string {
-  return readPersistentItem(QR_ORIGIN_STORAGE_KEY) || '';
+  const raw = (readPersistentItem(QR_ORIGIN_STORAGE_KEY) || '').trim();
+  if (OFFICIAL_HOSTING_ORIGIN && (!raw || PRIVATE_OR_LOCAL_ORIGIN_RE.test(raw))) {
+    if (raw) {
+      removePersistentItem(QR_ORIGIN_STORAGE_KEY);
+    }
+    return OFFICIAL_HOSTING_ORIGIN;
+  }
+  return raw;
 }
 
 export const QrTablesPanel: React.FC = () => {
@@ -93,10 +103,9 @@ export const QrTablesPanel: React.FC = () => {
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const [customOrigin, setCustomOrigin] = useState<string>(readStoredQrOrigin);
   const [originDraft, setOriginDraft] = useState<string>(readStoredQrOrigin);
-  const [lanOrigins, setLanOrigins] = useState<string[]>([]);
-  const [officialHostingStatus, setOfficialHostingStatus] = useState<
-    'checking' | 'live' | 'not-deployed'
-  >('checking');
+  const [officialHostingStatus] = useState<'checking' | 'live' | 'not-deployed'>(
+    OFFICIAL_HOSTING_ORIGIN ? 'live' : 'not-deployed'
+  );
   const storedWifi = useMemo(() => readStoredCardWifi(), []);
   const [cardWifiName, setCardWifiName] = useState<string>(storedWifi.wifiName);
   const [cardWifiPassword, setCardWifiPassword] = useState<string>(storedWifi.wifiPassword);
@@ -135,46 +144,6 @@ export const QrTablesPanel: React.FC = () => {
       setSelectedTableId(allTables[0]?.tableId || 'mesa-1');
     }
   }, [allTables, selectedTableId]);
-
-  // Detect LAN Wi-Fi origins when running in Electron desktop app so smartphones can scan QR on Wi-Fi
-  useEffect(() => {
-    let active = true;
-    const bridge = typeof window !== 'undefined' ? window.obreraDesktop : undefined;
-    if (!bridge?.getNetworkInfo) return;
-    void bridge
-      .getNetworkInfo()
-      .then((info) => {
-        if (active && info && Array.isArray(info.lanOrigins)) {
-          setLanOrigins(info.lanOrigins);
-        }
-      })
-      .catch(() => undefined);
-    return () => {
-      active = false;
-    };
-  }, []);
-
-  // Verify whether OFFICIAL_HOSTING_ORIGIN (Firebase Hosting) is actually deployed so QRs never point to a 404 "Site Not Found"
-  useEffect(() => {
-    if (!OFFICIAL_HOSTING_ORIGIN) {
-      setOfficialHostingStatus('not-deployed');
-      return;
-    }
-    let active = true;
-    setOfficialHostingStatus('checking');
-    void fetch(OFFICIAL_HOSTING_ORIGIN, { method: 'GET', cache: 'no-store' })
-      .then((res) => {
-        if (!active) return;
-        setOfficialHostingStatus(res.ok ? 'live' : 'not-deployed');
-      })
-      .catch(() => {
-        if (!active) return;
-        setOfficialHostingStatus('not-deployed');
-      });
-    return () => {
-      active = false;
-    };
-  }, []);
 
   const menuById = useMemo(
     () => new Map(menuItems.map((m) => [m.id, m])),
@@ -224,45 +193,22 @@ export const QrTablesPanel: React.FC = () => {
   );
 
   const defaultOrigin = useMemo(() => {
-    if (OFFICIAL_HOSTING_ORIGIN && officialHostingStatus !== 'not-deployed') {
+    if (OFFICIAL_HOSTING_ORIGIN) {
       return OFFICIAL_HOSTING_ORIGIN;
     }
-    const browserOrigin =
-      typeof window !== 'undefined' ? window.location.origin : 'https://laobrera.pos';
-    if (
-      lanOrigins.length > 0 &&
-      /^https?:\/\/(localhost|127\.|169\.254\.)/i.test(browserOrigin)
-    ) {
-      return lanOrigins[0];
-    }
-    return browserOrigin;
-  }, [lanOrigins, officialHostingStatus]);
+    return typeof window !== 'undefined' ? window.location.origin : 'https://poslaobrera.web.app';
+  }, []);
   const effectiveOrigin = useMemo(() => {
     const trimmedCustom = customOrigin.trim();
-    const isPrivateOrLocal =
-      /^https?:\/\/(localhost|127\.|169\.254\.|192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.)/i.test(
-        trimmedCustom
-      );
-    if (OFFICIAL_HOSTING_ORIGIN && officialHostingStatus === 'live' && (!trimmedCustom || isPrivateOrLocal)) {
-      return OFFICIAL_HOSTING_ORIGIN;
-    }
-    if (
-      lanOrigins.length > 0 &&
-      trimmedCustom &&
-      /^https?:\/\/(localhost|127\.|169\.254\.)/i.test(trimmedCustom)
-    ) {
-      return lanOrigins[0];
-    }
-    // Never generate QR codes pointing to Firebase Hosting while it returns 404 "Site Not Found"
-    if (
-      OFFICIAL_HOSTING_ORIGIN &&
-      trimmedCustom.replace(/\/+$/, '') === OFFICIAL_HOSTING_ORIGIN &&
-      officialHostingStatus === 'not-deployed'
-    ) {
+    if (!trimmedCustom || PRIVATE_OR_LOCAL_ORIGIN_RE.test(trimmedCustom)) {
       return defaultOrigin;
     }
-    return normalizeQrOrigin(customOrigin, defaultOrigin);
-  }, [customOrigin, defaultOrigin, lanOrigins, officialHostingStatus]);
+    const normalized = normalizeQrOrigin(trimmedCustom, defaultOrigin);
+    if (PRIVATE_OR_LOCAL_ORIGIN_RE.test(normalized)) {
+      return defaultOrigin;
+    }
+    return normalized;
+  }, [customOrigin, defaultOrigin]);
 
   const qrUrl = useMemo(() => {
     if (!selectedSession || !selectedSession.active || selectedSession.expiresAtMs <= nowMs) {
@@ -365,33 +311,22 @@ export const QrTablesPanel: React.FC = () => {
 
   const saveQrBaseOrigin = (nextRaw: string) => {
     const trimmed = nextRaw.trim();
-    if (
-      OFFICIAL_HOSTING_ORIGIN &&
-      trimmed.replace(/\/+$/, '') === OFFICIAL_HOSTING_ORIGIN &&
-      officialHostingStatus === 'not-deployed'
-    ) {
+    if (trimmed && PRIVATE_OR_LOCAL_ORIGIN_RE.test(trimmed)) {
+      const publicFallback = OFFICIAL_HOSTING_ORIGIN || defaultOrigin;
+      setOriginDraft(publicFallback);
+      setCustomOrigin(publicFallback);
+      writePersistentItem(QR_ORIGIN_STORAGE_KEY, publicFallback);
       notify(
-        `${OFFICIAL_HOSTING_ORIGIN} aún no está publicado en Firebase Hosting (Site Not Found). Se usará tu Wi-Fi Local (${defaultOrigin}) hasta que ejecutes publicar-menu-https.bat.`,
+        `Las IPs locales privadas no funcionan en datos móviles ni al público general. Se mantiene el dominio público ${publicFallback}.`,
         'info'
       );
-      setOriginDraft('');
-      setCustomOrigin('');
-      removePersistentItem(QR_ORIGIN_STORAGE_KEY);
       return;
     }
-    setOriginDraft(trimmed);
-    setCustomOrigin(trimmed);
-    if (trimmed) {
-      writePersistentItem(QR_ORIGIN_STORAGE_KEY, trimmed);
-    } else {
-      removePersistentItem(QR_ORIGIN_STORAGE_KEY);
-    }
-    notify(
-      trimmed
-        ? `Dirección base QR actualizada a ${normalizeQrOrigin(trimmed, defaultOrigin)}.`
-        : 'Dirección base QR restablecida al origen actual.',
-      'success'
-    );
+    const target = trimmed ? normalizeQrOrigin(trimmed, defaultOrigin) : defaultOrigin;
+    setOriginDraft(target);
+    setCustomOrigin(target);
+    writePersistentItem(QR_ORIGIN_STORAGE_KEY, target);
+    notify(`Dirección pública QR activa: ${target}`, 'success');
   };
 
   const handleAddNewTable = async (e: React.FormEvent) => {
@@ -1331,7 +1266,7 @@ export const QrTablesPanel: React.FC = () => {
                           officialHostingStatus === 'live' ? 'text-emerald-400' : 'text-amber-400'
                         }`}
                       />
-                      HTTPS Oficial (Google SSL):
+                      HTTPS Público Oficial (Google SSL):
                     </span>
                     <button
                       type="button"
@@ -1339,48 +1274,18 @@ export const QrTablesPanel: React.FC = () => {
                       className={`px-2 py-1 rounded text-[11px] font-mono-tabular border cursor-pointer transition ${
                         effectiveOrigin === OFFICIAL_HOSTING_ORIGIN
                           ? 'bg-emerald-950/70 border-emerald-500 text-emerald-200 font-semibold'
-                          : officialHostingStatus === 'not-deployed'
-                            ? 'bg-[#0e0c0b] border-amber-800/60 text-amber-300 hover:border-amber-500'
-                            : 'bg-[#0e0c0b] border-emerald-800/60 text-emerald-300 hover:border-emerald-500'
+                          : 'bg-[#0e0c0b] border-emerald-800/60 text-emerald-300 hover:border-emerald-500'
                       }`}
                     >
                       {OFFICIAL_HOSTING_ORIGIN}
                     </button>
-                    {officialHostingStatus === 'not-deployed' && (
-                      <span className="text-[10px] text-amber-300">
-                        (Sin publicar aún · usando Wi-Fi Local)
-                      </span>
-                    )}
-                  </div>
-                )}
-
-                {lanOrigins.length > 0 && (
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="text-[11px] text-stone-400 inline-flex items-center gap-1">
-                      <Wifi className="w-3 h-3 text-amber-400" />
-                      Wi-Fi Local:
-                    </span>
-                    {lanOrigins.map((origin) => (
-                      <button
-                        key={origin}
-                        type="button"
-                        onClick={() => saveQrBaseOrigin(origin)}
-                        className={`px-2 py-1 rounded text-[11px] font-mono-tabular border cursor-pointer transition ${
-                          effectiveOrigin === origin
-                            ? 'bg-emerald-950/70 border-emerald-600 text-emerald-200'
-                            : 'bg-[#0e0c0b] border-stone-700 text-stone-300 hover:border-stone-500'
-                        }`}
-                      >
-                        {origin}
-                      </button>
-                    ))}
                   </div>
                 )}
 
                 <div className="flex items-center gap-2">
                   <input
                     type="url"
-                    aria-label="URL pública HTTPS o de red local para los códigos QR"
+                    aria-label="URL pública HTTPS para los códigos QR"
                     value={originDraft}
                     onChange={(e) => setOriginDraft(e.target.value)}
                     placeholder={OFFICIAL_HOSTING_ORIGIN || defaultOrigin}
@@ -1395,7 +1300,7 @@ export const QrTablesPanel: React.FC = () => {
                   </button>
                 </div>
                 <p className="text-[11px] text-stone-500">
-                  Recomendado: publica el menú con <span className="font-mono-tabular text-stone-300">publicar-menu-https.bat</span> y usa <span className="font-mono-tabular text-emerald-300">{OFFICIAL_HOSTING_ORIGIN || 'tu dominio HTTPS'}</span> para candado SSL de Google.
+                  Acceso 100% público sin depender de IP local: cualquier celular con datos móviles (4G/5G) o Wi-Fi abre directamente <span className="font-mono-tabular text-emerald-300">{effectiveOrigin}</span>.
                 </p>
               </div>
             </div>
