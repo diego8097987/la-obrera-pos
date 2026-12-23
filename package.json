@@ -1,7 +1,7 @@
 {
   "name": "la-obrera-pos",
   "private": true,
-  "version": "2.0.2",
+  "version": "2.0.3",
   "description": "LA OBRERA Grill Asadero — Sistema POS, Tarjetas QR Automáticas, Fichas Aleatorias, Cocina, Caja y Avisos Push",
   "author": "LA OBRERA Grill Asadero",
   "type": "module",

@@ -1934,8 +1934,12 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const createOrder = useCallback(
     async (payload: CreateOrderPayload): Promise<Order> => {
-      if (!currentStaff || !currentStaff.active || currentStaff.role !== 'mesero') {
-        throw new Error('Solo el perfil Mesero puede tomar órdenes de los clientes.');
+      if (
+        !currentStaff ||
+        !currentStaff.active ||
+        (currentStaff.role !== 'mesero' && currentStaff.role !== 'admin')
+      ) {
+        throw new Error('Solo Mesero o Administrador pueden tomar órdenes de los clientes.');
       }
 
       const rawDiners: OrderDiner[] = payload.diners.slice(0, 12).map((d, idx) => ({

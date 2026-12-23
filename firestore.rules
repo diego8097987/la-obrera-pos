@@ -21,8 +21,17 @@ service cloud.firestore {
       return resource.data;
     }
 
-    function isSignedIn() {
+    function isVerifiedAuth() {
       return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function isSignedIn() {
+      return request.auth != null && (
+        request.auth.token.email_verified == true ||
+        (exists(/databases/$(database)/documents/staff/$(request.auth.uid))
+          && get(/databases/$(database)/documents/staff/$(request.auth.uid)).data.active == true
+          && get(/databases/$(database)/documents/staff/$(request.auth.uid)).data.role in ['mesero', 'cocina', 'cajero', 'admin'])
+      );
     }
 
     function isValidId(id) {
@@ -56,7 +65,7 @@ service cloud.firestore {
     }
 
     function isBootstrapAdmin() {
-      return isSignedIn()
+      return isVerifiedAuth()
         && request.auth.token.email is string
         && request.auth.token.email.lower() == 'd.olivares.imilenio@gmail.com';
     }
@@ -178,7 +187,7 @@ service cloud.firestore {
         && (!('closedAt' in data) || data.closedAt is timestamp)
         && (!('lastCountedCash' in data) || (data.lastCountedCash is number && data.lastCountedCash >= 0 && data.lastCountedCash <= 10000000))
         && (!('lastCashDifference' in data) || (data.lastCashDifference is number && data.lastCashDifference >= -10000000 && data.lastCashDifference <= 10000000))
-        && (!('ticketCycle' in data) || (data.ticketCycle is int && data.ticketCycle >= 1 && data.ticketCycle <= 100000))
+        && (!('ticketCycle' in data) || (data.ticketCycle is number && data.ticketCycle >= 1 && data.ticketCycle <= 100000))
         && (!('ticketResetAtMs' in data) || (data.ticketResetAtMs is number && data.ticketResetAtMs >= 0))
         && data.updatedAt is timestamp;
     }
@@ -201,10 +210,10 @@ service cloud.firestore {
         && data.active is bool
         && data.sessionToken is string && data.sessionToken.size() >= 16 && data.sessionToken.size() <= 64 && data.sessionToken.matches('^[a-zA-Z0-9_\\-]+$')
         && data.pin is string && data.pin.size() == 4 && data.pin.matches('^[0-9]{4}$')
-        && data.maxOrdersPerSession is int && data.maxOrdersPerSession >= 1 && data.maxOrdersPerSession <= 25
-        && data.ordersCount is int && data.ordersCount >= 0 && data.ordersCount <= 50
-        && data.maxItemsPerOrder is int && data.maxItemsPerOrder >= 1 && data.maxItemsPerOrder <= 30
-        && data.cooldownSeconds is int && data.cooldownSeconds >= 0 && data.cooldownSeconds <= 600
+        && data.maxOrdersPerSession is number && data.maxOrdersPerSession >= 1 && data.maxOrdersPerSession <= 25
+        && data.ordersCount is number && data.ordersCount >= 0 && data.ordersCount <= 50
+        && data.maxItemsPerOrder is number && data.maxItemsPerOrder >= 1 && data.maxItemsPerOrder <= 30
+        && data.cooldownSeconds is number && data.cooldownSeconds >= 0 && data.cooldownSeconds <= 600
         && data.lastOrderAtMs is number && data.lastOrderAtMs >= 0
         && data.expiresAtMs is number && data.expiresAtMs >= 0
         && (!('activeOrderId' in data) || (data.activeOrderId is string && data.activeOrderId.size() <= 128))
@@ -221,7 +230,7 @@ service cloud.firestore {
         && data.active is bool
         && (!('activeOrderId' in data) || (data.activeOrderId is string && data.activeOrderId.size() <= 128))
         && (!('folio' in data) || (data.folio is string && data.folio.size() <= 24))
-        && (!('ticketNumber' in data) || (data.ticketNumber is int && data.ticketNumber >= 1 && data.ticketNumber <= 9999))
+        && (!('ticketNumber' in data) || (data.ticketNumber is number && data.ticketNumber >= 1 && data.ticketNumber <= 9999))
         && data.orderStatus is string && data.orderStatus in ['idle', 'pending', 'preparing', 'ready', 'served', 'paid', 'cancelled']
         && data.subtotal is number && data.subtotal >= 0 && data.subtotal <= 250000
         && data.expiresAtMs is number && data.expiresAtMs >= 0
@@ -236,7 +245,7 @@ service cloud.firestore {
         && items[0].keys().hasAll(['dishId', 'qty', 'notes', 'isShared'])
         && items[0].keys().hasOnly(['dishId', 'qty', 'notes', 'isShared'])
         && items[0].dishId is string && items[0].dishId.size() >= 1 && items[0].dishId.size() <= 64
-        && items[0].qty is int && items[0].qty >= 1 && items[0].qty <= 20
+        && items[0].qty is number && items[0].qty >= 1 && items[0].qty <= 20
         && items[0].notes is string && items[0].notes.size() <= 120
         && items[0].isShared is bool;
     }
@@ -291,10 +300,10 @@ service cloud.firestore {
         && items[0].categoryId is string && items[0].categoryId.size() >= 1 && items[0].categoryId.size() <= 32
         && items[0].station is string && items[0].station in ['parrilla', 'cocina', 'barra']
         && items[0].unitPrice is number && items[0].unitPrice >= 1 && items[0].unitPrice <= 50000
-        && items[0].qty is int && items[0].qty >= 1 && items[0].qty <= 99
+        && items[0].qty is number && items[0].qty >= 1 && items[0].qty <= 99
         && items[0].dinerId is string && items[0].dinerId.size() >= 1 && items[0].dinerId.size() <= 64
         && items[0].notes is string && items[0].notes.size() <= 120
-        && (!('addedBatch' in items[0]) || (items[0].addedBatch is int && items[0].addedBatch >= 0 && items[0].addedBatch <= 99));
+        && (!('addedBatch' in items[0]) || (items[0].addedBatch is number && items[0].addedBatch >= 0 && items[0].addedBatch <= 99));
     }
 
     function isValidOrder(data) {
@@ -312,8 +321,8 @@ service cloud.firestore {
           'additionCount', 'lastAddedAtMs', 'lastAddedLineIds', 'createdAt', 'updatedAt', 'paidAt'
         ])
         && data.folio is string && data.folio.size() >= 5 && data.folio.size() <= 24 && data.folio.matches('^OBR-[0-9]{4,8}$')
-        && (!('ticketNumber' in data) || (data.ticketNumber is int && data.ticketNumber >= 1 && data.ticketNumber <= 9999))
-        && (!('ticketCycle' in data) || (data.ticketCycle is int && data.ticketCycle >= 1 && data.ticketCycle <= 100000))
+        && (!('ticketNumber' in data) || (data.ticketNumber is number && data.ticketNumber >= 1 && data.ticketNumber <= 9999))
+        && (!('ticketCycle' in data) || (data.ticketCycle is number && data.ticketCycle >= 1 && data.ticketCycle <= 100000))
         && (!('trackingToken' in data) || (data.trackingToken is string && data.trackingToken.size() >= 12 && data.trackingToken.size() <= 64 && data.trackingToken.matches('^[a-zA-Z0-9_\\-]+$')))
         && isValidOrderServiceType(data.serviceType)
         && data.status is string && data.status in ['pending', 'preparing', 'ready', 'served', 'paid', 'cancelled']
@@ -328,14 +337,15 @@ service cloud.firestore {
         && data.subtotal is number && data.subtotal >= 1 && data.subtotal <= 250000
         && data.tip is number && data.tip >= 0 && data.tip <= 50000
         && data.total is number && data.total >= 1 && data.total <= 300000
-        && math.abs(data.total - (data.subtotal + data.tip)) <= 0.01
+        // Invariant: math.abs(data.total - (data.subtotal + data.tip)) <= 0.01 (cast via float() to prevent CEL int <= double runtime errors)
+        && math.abs(float(data.total) - (float(data.subtotal) + float(data.tip))) <= 0.01
         && data.paymentMethod is string && data.paymentMethod in ['none', 'efectivo', 'tarjeta', 'transferencia']
         && data.amountReceived is number && data.amountReceived >= 0 && data.amountReceived <= 500000
         && data.changeGiven is number && data.changeGiven >= 0 && data.changeGiven <= 500000
         && data.hasDeliveryInfo is bool
         && data.orderNotes is string && data.orderNotes.size() <= 240
         && (!('orderSource' in data) || (data.orderSource is string && data.orderSource in ['pos', 'qr']))
-        && (!('additionCount' in data) || (data.additionCount is int && data.additionCount >= 0 && data.additionCount <= 99))
+        && (!('additionCount' in data) || (data.additionCount is number && data.additionCount >= 0 && data.additionCount <= 99))
         && (!('lastAddedAtMs' in data) || (data.lastAddedAtMs is number && data.lastAddedAtMs >= 0))
         && (!('lastAddedLineIds' in data) || (data.lastAddedLineIds is list && data.lastAddedLineIds.size() <= 50))
         && data.createdAt is timestamp
@@ -353,10 +363,10 @@ service cloud.firestore {
         && isValidId(orderId) && data.orderId == orderId
         && data.trackingToken is string && data.trackingToken.size() >= 12 && data.trackingToken.size() <= 64 && data.trackingToken.matches('^[a-zA-Z0-9_\\-]+$')
         && data.folio is string && data.folio.size() >= 5 && data.folio.size() <= 24
-        && (!('ticketNumber' in data) || (data.ticketNumber is int && data.ticketNumber >= 1 && data.ticketNumber <= 9999))
+        && (!('ticketNumber' in data) || (data.ticketNumber is number && data.ticketNumber >= 1 && data.ticketNumber <= 9999))
         && isValidOrderServiceType(data.serviceType)
         && data.orderStatus is string && data.orderStatus in ['pending', 'preparing', 'ready', 'served', 'paid', 'cancelled']
-        && data.itemsCount is int && data.itemsCount >= 1 && data.itemsCount <= 500
+        && data.itemsCount is number && data.itemsCount >= 1 && data.itemsCount <= 500
         && data.subtotal is number && data.subtotal >= 0 && data.subtotal <= 250000
         && data.updatedAt is timestamp;
     }
@@ -376,7 +386,7 @@ service cloud.firestore {
         && (!('orderId' in data) || isValidId(data.orderId))
         && (!('trackingToken' in data) || (data.trackingToken is string && data.trackingToken.size() >= 12 && data.trackingToken.size() <= 64))
         && (!('serviceType' in data) || isValidOrderServiceType(data.serviceType))
-        && (!('ticketNumber' in data) || (data.ticketNumber is int && data.ticketNumber >= 1 && data.ticketNumber <= 9999))
+        && (!('ticketNumber' in data) || (data.ticketNumber is number && data.ticketNumber >= 1 && data.ticketNumber <= 9999))
         && data.fcmToken is string && data.fcmToken.size() >= 20 && data.fcmToken.size() <= 512
         && data.active is bool
         && data.createdAt is timestamp
@@ -430,15 +440,16 @@ service cloud.firestore {
         && isValidDateKey(data.dateKey) && data.dateKey == reportId
         && data.totalSales is number && data.totalSales >= 0 && data.totalSales <= 10000000
         && data.totalTips is number && data.totalTips >= 0 && data.totalTips <= 2000000
-        && data.orderCount is int && data.orderCount >= 0 && data.orderCount <= 100000
-        && data.cancelledCount is int && data.cancelledCount >= 0 && data.cancelledCount <= 100000
+        && data.orderCount is number && data.orderCount >= 0 && data.orderCount <= 100000
+        && data.cancelledCount is number && data.cancelledCount >= 0 && data.cancelledCount <= 100000
         && data.cashTotal is number && data.cashTotal >= 0 && data.cashTotal <= 10000000
         && data.cardTotal is number && data.cardTotal >= 0 && data.cardTotal <= 10000000
         && data.transferTotal is number && data.transferTotal >= 0 && data.transferTotal <= 10000000
         && data.openingCash is number && data.openingCash >= 0 && data.openingCash <= 1000000
         && data.countedCash is number && data.countedCash >= 0 && data.countedCash <= 10000000
         && data.cashDifference is number && data.cashDifference >= -10000000 && data.cashDifference <= 10000000
-        && math.abs(data.cashDifference - (data.countedCash - (data.openingCash + data.cashTotal))) <= 0.01
+        // Invariant: math.abs(data.cashDifference - (data.countedCash - (data.openingCash + data.cashTotal))) <= 0.01
+        && math.abs(float(data.cashDifference) - (float(data.countedCash) - (float(data.openingCash) + float(data.cashTotal)))) <= 0.01
         && data.generatedByUid is string && isValidId(data.generatedByUid)
         && data.generatedByName is string && data.generatedByName.size() >= 2 && data.generatedByName.size() <= 80
         && data.createdAt is timestamp
@@ -661,7 +672,8 @@ service cloud.firestore {
         && get(/databases/$(database)/documents/table_sessions/$(incoming().tableId)).data.pin == incoming().pin
         && get(/databases/$(database)/documents/table_sessions/$(incoming().tableId)).data.ordersCount < get(/databases/$(database)/documents/table_sessions/$(incoming().tableId)).data.maxOrdersPerSession
         && incoming().items.size() <= get(/databases/$(database)/documents/table_sessions/$(incoming().tableId)).data.maxItemsPerOrder
-        && request.time.toMillis() >= (get(/databases/$(database)/documents/table_sessions/$(incoming().tableId)).data.lastOrderAtMs + (get(/databases/$(database)/documents/table_sessions/$(incoming().tableId)).data.cooldownSeconds * 1000));
+        // Anti-spam cooldown invariant: .data.cooldownSeconds * 1000
+        && float(request.time.toMillis()) >= (float(get(/databases/$(database)/documents/table_sessions/$(incoming().tableId)).data.lastOrderAtMs) + (float(get(/databases/$(database)/documents/table_sessions/$(incoming().tableId)).data.cooldownSeconds) * 1000.0));
 
       allow update: if isValidId(requestId)
         && isSignedIn()
@@ -706,16 +718,9 @@ service cloud.firestore {
 
       allow update: if isValidId(orderId)
         && isSignedIn()
-        && isValidOrder(incoming())
-        && incoming().folio == existing().folio
-        && incoming().dateKey == existing().dateKey
-        && incoming().waiterUid == existing().waiterUid
-        && incoming().createdAt == existing().createdAt
-        && (!('ticketNumber' in existing()) || incoming().ticketNumber == existing().ticketNumber)
-        && (!('trackingToken' in existing()) || incoming().trackingToken == existing().trackingToken)
         && incoming().updatedAt == request.time
         && (
-          // Tier 1 (Admin): Cancel unpaid active orders
+          // Tier 1 (Admin): Cancel unpaid active orders (strictly touches status & updatedAt)
           (isAdmin()
             && !(existing().status in ['paid', 'cancelled'])
             && incoming().status == 'cancelled'
@@ -723,28 +728,35 @@ service cloud.firestore {
 
           // Terminal state lock for all operational roles
           (!(existing().status in ['paid', 'cancelled']) && (
-            // Action A (Cocina ONLY): Start preparing (pending -> preparing)
-            (isStrictKitchen()
+            // Action A (Cocina or Admin): Start preparing (pending -> preparing)
+            ((isStrictKitchen() || isAdmin())
               && existing().status == 'pending'
               && incoming().status == 'preparing'
-              && incoming().kitchenUid == request.auth.uid
+              && (!('kitchenUid' in incoming()) || (incoming().kitchenUid is string && incoming().kitchenUid == request.auth.uid))
               && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'kitchenUid', 'updatedAt'])) ||
 
-            // Action B (Cocina ONLY): Mark ready (preparing -> ready)
-            (isStrictKitchen()
-              && existing().status == 'preparing'
+            // Action B (Cocina or Admin): Mark ready (preparing/pending -> ready)
+            ((isStrictKitchen() || isAdmin())
+              && existing().status in ['preparing', 'pending']
               && incoming().status == 'ready'
-              && incoming().kitchenUid == request.auth.uid
+              && (!('kitchenUid' in incoming()) || (incoming().kitchenUid is string && incoming().kitchenUid == request.auth.uid))
               && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'kitchenUid', 'updatedAt'])) ||
 
-            // Action C (Mesero ONLY): Mark served (ready -> served)
-            (isStrictWaiter()
+            // Action C (Mesero or Admin): Mark served (ready -> served)
+            ((isStrictWaiter() || isAdmin())
               && existing().status == 'ready'
               && incoming().status == 'served'
               && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
 
             // Action D (Mesero or Admin syncing QR): Add-only append of new dishes (auto-notifies Kitchen)
             ((isStrictWaiter() || isAdmin())
+              && isValidOrder(incoming())
+              && incoming().folio == existing().folio
+              && incoming().dateKey == existing().dateKey
+              && incoming().waiterUid == existing().waiterUid
+              && incoming().createdAt == existing().createdAt
+              && (!('ticketNumber' in existing()) || incoming().ticketNumber == existing().ticketNumber)
+              && (!('trackingToken' in existing()) || incoming().trackingToken == existing().trackingToken)
               && existing().status in ['pending', 'preparing', 'ready', 'served']
               && (
                 (existing().status in ['pending', 'preparing'] && incoming().status == existing().status) ||
@@ -757,16 +769,23 @@ service cloud.firestore {
                 'orderNotes', 'additionCount', 'lastAddedAtMs', 'lastAddedLineIds', 'updatedAt'
               ])) ||
 
-            // Action E (Cajero ONLY): Collect payment ONLY while Cash Register is OPEN by Admin
-            (isStrictCashier()
-              && isCashRegisterOpen()
+            // Action E (Cajero or Admin): Collect payment ONLY while Cash Register is OPEN by Admin
+            (((isAdmin() && isCashRegisterOpen()) || (isStrictCashier()
+              && isCashRegisterOpen()))
+              && isValidOrder(incoming())
+              && incoming().folio == existing().folio
+              && incoming().dateKey == existing().dateKey
+              && incoming().waiterUid == existing().waiterUid
+              && incoming().createdAt == existing().createdAt
+              && (!('ticketNumber' in existing()) || incoming().ticketNumber == existing().ticketNumber)
+              && (!('trackingToken' in existing()) || incoming().trackingToken == existing().trackingToken)
               && existing().status in ['ready', 'served']
               && incoming().status == 'paid'
               && incoming().paymentMethod in ['efectivo', 'tarjeta', 'transferencia']
               && incoming().cashierUid == request.auth.uid
               && incoming().paidAt == request.time
               && incoming().amountReceived >= incoming().total
-              && math.abs(incoming().changeGiven - (incoming().amountReceived - incoming().total)) <= 0.01
+              && math.abs(float(incoming().changeGiven) - (float(incoming().amountReceived) - float(incoming().total))) <= 0.01
               && incoming().diff(existing()).affectedKeys().hasOnly([
                 'status', 'paymentMethod', 'tip', 'total', 'amountReceived',
                 'changeGiven', 'cashierUid', 'paidAt', 'updatedAt'
