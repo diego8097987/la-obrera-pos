@@ -247,9 +247,11 @@ export const WaiterView: React.FC = () => {
     const browserOrigin =
       typeof window !== 'undefined' ? window.location.origin : 'https://laobrera.pos';
     const fallback =
-      lanOrigins.length > 0 && /^https?:\/\/(localhost|127\.|169\.254\.)/i.test(browserOrigin)
-        ? lanOrigins[0]
-        : browserOrigin;
+      OFFICIAL_HOSTING_ORIGIN && officialHostingLive
+        ? OFFICIAL_HOSTING_ORIGIN
+        : lanOrigins.length > 0 && /^https?:\/\/(localhost|127\.|169\.254\.)/i.test(browserOrigin)
+          ? lanOrigins[0]
+          : browserOrigin;
     const stored = readStoredQrOrigin().trim();
     if (
       lanOrigins.length > 0 &&

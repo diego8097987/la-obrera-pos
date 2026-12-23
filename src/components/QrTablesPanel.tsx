@@ -224,6 +224,9 @@ export const QrTablesPanel: React.FC = () => {
   );
 
   const defaultOrigin = useMemo(() => {
+    if (OFFICIAL_HOSTING_ORIGIN && officialHostingStatus === 'live') {
+      return OFFICIAL_HOSTING_ORIGIN;
+    }
     const browserOrigin =
       typeof window !== 'undefined' ? window.location.origin : 'https://laobrera.pos';
     if (
@@ -233,7 +236,7 @@ export const QrTablesPanel: React.FC = () => {
       return lanOrigins[0];
     }
     return browserOrigin;
-  }, [lanOrigins]);
+  }, [lanOrigins, officialHostingStatus]);
   const effectiveOrigin = useMemo(() => {
     const trimmedCustom = customOrigin.trim();
     if (
