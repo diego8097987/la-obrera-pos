@@ -253,6 +253,13 @@ export const WaiterView: React.FC = () => {
           ? lanOrigins[0]
           : browserOrigin;
     const stored = readStoredQrOrigin().trim();
+    const isPrivateOrLocal =
+      /^https?:\/\/(localhost|127\.|169\.254\.|192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.)/i.test(
+        stored
+      );
+    if (OFFICIAL_HOSTING_ORIGIN && officialHostingLive && (!stored || isPrivateOrLocal)) {
+      return OFFICIAL_HOSTING_ORIGIN;
+    }
     if (
       lanOrigins.length > 0 &&
       stored &&

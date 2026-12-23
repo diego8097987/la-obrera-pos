@@ -224,7 +224,7 @@ export const QrTablesPanel: React.FC = () => {
   );
 
   const defaultOrigin = useMemo(() => {
-    if (OFFICIAL_HOSTING_ORIGIN && officialHostingStatus === 'live') {
+    if (OFFICIAL_HOSTING_ORIGIN && officialHostingStatus !== 'not-deployed') {
       return OFFICIAL_HOSTING_ORIGIN;
     }
     const browserOrigin =
@@ -239,6 +239,13 @@ export const QrTablesPanel: React.FC = () => {
   }, [lanOrigins, officialHostingStatus]);
   const effectiveOrigin = useMemo(() => {
     const trimmedCustom = customOrigin.trim();
+    const isPrivateOrLocal =
+      /^https?:\/\/(localhost|127\.|169\.254\.|192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.)/i.test(
+        trimmedCustom
+      );
+    if (OFFICIAL_HOSTING_ORIGIN && officialHostingStatus === 'live' && (!trimmedCustom || isPrivateOrLocal)) {
+      return OFFICIAL_HOSTING_ORIGIN;
+    }
     if (
       lanOrigins.length > 0 &&
       trimmedCustom &&
